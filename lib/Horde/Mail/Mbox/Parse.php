@@ -85,7 +85,7 @@ class Horde_Mail_Mbox_Parse implements ArrayAccess, Countable, Iterator
             }
 
             if (is_null($last_line)) {
-                ltrim($line);
+                $line = ltrim($line);
             }
 
             if (substr($line, 0, 5) == 'From ') {
@@ -96,7 +96,7 @@ class Horde_Mail_Mbox_Parse implements ArrayAccess, Countable, Iterator
                     continue;
                 }
 
-                if ($limit && ($i++ > $limit)) {
+                if ($limit && (++$i > $limit)) {
                     throw new Horde_Mail_Exception(
                         sprintf(
                             Horde_Mail_Translation::t("Imported mailbox contains more than enforced limit of %u messages."),
