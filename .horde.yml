@@ -15,10 +15,10 @@ authors:
     active: false
     role: lead
 version:
-  release: 3.0.0
+  release: 3.1.0-alpha
   api: 3.0.0alpha1
 state:
-  release: stable
+  release: alpha
   api: alpha
 license:
   identifier: BSD-2-Clause
