@@ -591,11 +591,31 @@ class Rfc822ParserTest extends TestCase
             ],
             [
                 'ACME: 27 " TVs <a@example.com>, 32 " TVs <b@example.com>',
-                ['a@example.com' => 'ACME: 27 " TVs', 'b@example.com' => '32 " TVs'],
+                ['b@example.com' => 'ACME: 27 " TVs <a@example.com>, 32 " TVs'],
             ],
             [
-                'ACME: 27"-TVs <a@example.com>, 32" TVs <b@example.com>',
-                ['a@example.com' => 'ACME: 27"-TVs', 'b@example.com' => '32" TVs'],
+                'ACME @home: 27 " TVs <a@example.com>, 32 " TVs <b@example.com>',
+                ['a@example.com' => 'ACME @home: 27 " TVs', 'b@example.com' => '32 " TVs'],
+            ],
+            [
+                'ACME @home: 27"-TVs <a@example.com>, 32" TVs <b@example.com>',
+                ['a@example.com' => 'ACME @home: 27"-TVs', 'b@example.com' => '32" TVs'],
+            ],
+            [
+                'ACME: "Smith, J" @home <a@example.com>',
+                ['a@example.com' => 'ACME: "Smith, J" @home'],
+            ],
+            [
+                'Boss "<, y" <a@example.com> "<c@example.com>',
+                ['a@example.com' => 'y"'],
+            ],
+            [
+                '(Bob) a@example.com, b@example.com',
+                ['a@example.com' => null, 'b@example.com' => null],
+            ],
+            [
+                '(Bob <c@example.com )a@example.com',
+                ['a@example.com' => null],
             ],
             [
                 '"田中, 太郎"様 <a@example.com>',
@@ -629,6 +649,63 @@ class Rfc822ParserTest extends TestCase
                 'b@example.com,"Smith, J": News <a@example.com>',
                 ['b@example.com' => null, 'a@example.com' => 'Smith, J: News'],
             ],
+            [
+                'News "<c@example.com>" <a@example.com>',
+                ['a@example.com' => 'News "<c@example.com>"'],
+            ],
+            [
+                'Tips "c@example.com, News" <a@example.com>',
+                ['a@example.com' => 'Tips "c@example.com, News"'],
+            ],
+            [
+                'News (was (now) <c@example.com>) <a@example.com>',
+                ['a@example.com' => 'News (was (now) <c@example.com>)'],
+            ],
+            [
+                'ACME: News (was <c@example.com>) <a@example.com>',
+                ['a@example.com' => 'ACME: News (was <c@example.com>)'],
+            ],
+            [
+                'a@example.com (was <c@example.com>), b@example.com',
+                ['a@example.com' => null, 'b@example.com' => null],
+            ],
+            [
+                'a."b"@example.com (was <c@example.com>)',
+                ['a."b"@example.com' => null],
+            ],
+            [
+                'News "Smith, J" <a@example.com> (Bob), b@example.com',
+                ['a@example.com' => 'News "Smith, J"', 'b@example.com' => null],
+            ],
+            // The quotes and comments of the first entry aren't complete.
+            [
+                '27" TVs <a@example.com>, "Smith: J" <b@example.com>;',
+                ['a@example.com' => '27" TVs', 'b@example.com' => 'Smith: J'],
+            ],
+            [
+                '27" TVs <a@example.com>, "Re: x; y" <b@example.com>',
+                ['a@example.com' => '27" TVs', 'b@example.com' => 'Re: x; y'],
+            ],
+            [
+                '27" TVs <a@example.com>, "Bob <b@example.com>" <b@example.com>',
+                ['a@example.com' => '27" TVs', 'b@example.com' => 'Bob <b@example.com>'],
+            ],
+            [
+                '27" TVs <a@example.com>, "b@example.com, Bob" <b@example.com>',
+                ['a@example.com' => '27" TVs', 'b@example.com' => 'b@example.com, Bob'],
+            ],
+            [
+                '27" TVs <a@example.com>, "32\\" TVs" <b@example.com>',
+                ['a@example.com' => '27" TVs', 'b@example.com' => '32" TVs'],
+            ],
+            [
+                'ACME: 27" TVs (Sales, EMEA) <a@example.com>',
+                ['a@example.com' => 'ACME: 27" TVs (Sales, EMEA)'],
+            ],
+            [
+                'News "Tips <a@example.com>',
+                ['a@example.com' => 'News "Tips'],
+            ],
             // Groups without a semicolon at the end.
             ['undisclosed-recipients:', []],
             ['Group: a@example.com, b@example.com', []],
@@ -644,6 +721,33 @@ class Rfc822ParserTest extends TestCase
 
         $this->assertContains('a@example.com', $addresses);
         $this->assertNotContains('c@example.com', $addresses);
+    }
+
+    public function testQuotesInGroupMember(): void
+    {
+        $list = $this->parser()->parseAddressList(
+            'Team: "Smith, J" <a@example.com>, b@[IPv6:2001:db8::1], 27" TVs <c@example.com>; '
+                . 'ACME: News "Tips" <d@example.com>'
+        );
+        $group = $list->first();
+
+        $this->assertCount(4, $list);
+        $this->assertInstanceOf(Group::class, $group);
+        $this->assertSame('Team', $group->groupname);
+        $this->assertCount(3, $group->addresses);
+    }
+
+    public function testQuotesInGroupName(): void
+    {
+        $list = $this->parser()->parseAddressList(
+            'Team "A, B <c@example.com>": "a"@example.com (was <c@example.com>), News "C, D" <b@example.com>;'
+        );
+        $group = $list->first();
+
+        $this->assertCount(2, $list);
+        $this->assertInstanceOf(Group::class, $group);
+        $this->assertSame('Team "A, B <c@example.com>"', $group->groupname);
+        $this->assertSame('a', $group->addresses->first()->mailbox);
     }
 
     public function testGroupAfterUnclosedCommentsInDisplayNames(): void
@@ -692,6 +796,37 @@ class Rfc822ParserTest extends TestCase
 
         $this->assertCount(1, $list);
         $this->assertLessThan(5, getrusage()['ru_utime.tv_sec'] - $start);
+    }
+
+    public function testGroupAfterManyComments(): void
+    {
+        $list = iterator_to_array($this->parser()->parseAddressList(
+            str_repeat('a@example.com (Bob) <a@example.com>, ', 1000) . 'Group: b@example.com;'
+        ), false);
+
+        $this->assertInstanceOf(Group::class, $list[1000]);
+        $this->assertSame('Group', $list[1000]->groupname);
+    }
+
+    #[DataProvider('incompleteEntriesProvider')]
+    public function testIncompleteEntriesPerformance(string $list): void
+    {
+        $start = getrusage()['ru_utime.tv_sec'];
+        $this->parser()->parseAddressList($list);
+
+        $this->assertLessThan(5, getrusage()['ru_utime.tv_sec'] - $start);
+    }
+
+    public static function incompleteEntriesProvider(): array
+    {
+        return [
+            [str_repeat('."b"', 40000)],
+            [str_repeat('a(b)@c ', 40000)],
+            [str_repeat('A:"x"<a@b>,)<(,', 30000)],
+            [str_repeat('A"x":<b;,', 30000)],
+            [str_repeat('A"x":<\\";,', 30000)],
+            [str_repeat('@', 200000)],
+        ];
     }
 
     public function testDisplayNameBeyondPcreLimit(): void
