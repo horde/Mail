@@ -52,12 +52,22 @@ final class Rfc822Parser
     /**
      * Number of characters that may still be read twice, so that long lists don't
      * take quadratic time. If a group turns out to be a name with a colon, the
-     * parser goes back to its start. Once nothing is left, no more groups are read.
+     * parser goes back to its start. quotedEnd() reads quoted strings and their
+     * comments in advance. Once nothing is left, no more groups are read.
      */
     private int $rereadLeft;
 
     /** Start and end of the last search of findAngleAddr(), kept for reuse. */
     private array $searched;
+
+    /**
+     * Start of each quoted string that quotedEnd() has read last => position after
+     * all of them and their comments. Kept for reuse.
+     */
+    private array $quotedEnds;
+
+    /** Start and end of the last atom that phraseEnd() has found, kept for reuse. */
+    private array $atom;
 
     private const ENCODE_FILTER = "\0\1\2\3\4\5\6\7\10\12\13\14\15\16\17\20\21\22\23\24\25\26\27\30\31\32\33\34\35\36\37\"(),:;<>@[\\]\177";
 
@@ -90,6 +100,8 @@ final class Rfc822Parser
         $this->noGroupBefore = 0;
         $this->rereadLeft = 100000 + 10 * $this->dataLen;
         $this->searched = ['start' => -1, 'end' => -1];
+        $this->quotedEnds = [];
+        $this->atom = ['start' => -1, 'end' => -1];
 
         $this->parseAddressListInternal($cfg);
 
@@ -220,26 +232,60 @@ final class Rfc822Parser
     }
 
     /**
+     * Returns the position where parsePhrase() would stop in lenient mode,
+     * without moving there: after the quoted strings and the atom that follows
+     * them, which goes up to the next ',', '<' or ':'.
+     *
+     * @throws ParseException
+     */
+    private function phraseEnd(): int
+    {
+        if ($this->curr() === '.') {
+            return $this->ptr;
+        }
+
+        $end = $this->quotedEnd($this->ptr);
+        if ($end > $this->ptr && !$this->isAtext(substr($this->data, $end, 1))) {
+            return $end;
+        }
+
+        if ($end < $this->atom['start'] || $end > $this->atom['end']) {
+            $this->atom = ['start' => $end, 'end' => $end + strcspn($this->data, ',<:', $end)];
+        }
+
+        return $this->atom['end'];
+    }
+
+    /**
      * Returns the position after the quoted strings that start at $from and their
      * comments, or $from if there are none.
      */
     private function quotedEnd(int $from): int
     {
-        $ptr = $this->ptr;
-        $comments = $this->activeComments;
-        $this->activeComments = [];
-        $this->ptr = $from;
-        $str = '';
-
-        while ($this->curr() === '"') {
-            $this->traitParseQuotedString($str);
+        if (substr($this->data, $from, 1) !== '"') {
+            return $from;
         }
 
-        $end = $this->ptr;
-        $this->ptr = $ptr;
-        $this->activeComments = $comments;
+        if (!isset($this->quotedEnds[$from])) {
+            $ptr = $this->ptr;
+            $comments = $this->activeComments;
+            $this->activeComments = [];
+            $this->ptr = $from;
+            $starts = [];
+            $str = '';
 
-        return $end;
+            do {
+                $starts[] = $this->ptr;
+                $this->traitParseQuotedString($str);
+            } while ($this->curr() === '"');
+
+            $this->quotedEnds = array_fill_keys($starts, $this->ptr);
+            $this->rereadLeft -= $this->ptr - $from;
+            $this->ptr = $ptr;
+            $this->activeComments = $comments;
+        }
+
+        return $this->quotedEnds[$from];
     }
 
     /**
@@ -273,6 +319,11 @@ final class Rfc822Parser
     {
         if ($this->ptr < $this->noGroupBefore
             || $this->rereadLeft < 0) {
+            return false;
+        }
+
+        if ($this->activeValidation === ValidationMode::Lenient
+            && substr($this->data, $this->phraseEnd(), 1) !== ':') {
             return false;
         }
 
@@ -363,30 +414,38 @@ final class Rfc822Parser
 
     private function parseNameAddr(Rfc822ParserConfig $cfg): ?Address
     {
-        $start = $this->ptr;
+        $end = 0;
+
+        if ($this->activeValidation === ValidationMode::Lenient) {
+            $phraseEnd = $this->phraseEnd();
+            $chr = substr($this->data, $phraseEnd, 1);
+            // A ',' ends the address, even in quotes in the middle of a name.
+            if ($chr === ',') {
+                return null;
+            }
+
+            /* In lenient mode, tolerate disallowed characters (e.g. ':') in the
+             * display-name: it goes up to the next angle-addr. */
+            $end = $chr === '<' ? $phraseEnd : $this->findAngleAddr($this->ptr);
+            // A '<' before the end of the phrase is in a comment.
+            if ($end === null || $end < $phraseEnd) {
+                return null;
+            }
+        }
+
         $personal = '';
         $this->parsePhrase($personal);
 
-        $ob = $this->parseAngleAddr($cfg);
-
-        /* In lenient mode, tolerate disallowed characters (e.g. ':') in the
-         * display-name by consuming everything up to the next angle-addr.
-         * The phrase may already have gone past it. If it stops at a ',', it
-         * isn't a name. */
-        if ($ob === null
-            && $this->activeValidation === ValidationMode::Lenient
-            && $this->curr() !== ','
-            && ($end = $this->findAngleAddr($start)) !== null
-            && $end >= $this->ptr) {
+        if ($this->ptr < $end) {
             // The phrase doesn't contain the whitespace after it.
             if ($this->ptr > 0 && ctype_space($this->data[$this->ptr - 1])) {
                 $personal .= ' ';
             }
             $personal = trim($personal . substr($this->data, $this->ptr, $end - $this->ptr));
             $this->ptr = $end;
-            $ob = $this->parseAngleAddr($cfg);
         }
 
+        $ob = $this->parseAngleAddr($cfg);
         if ($ob === null) {
             return null;
         }

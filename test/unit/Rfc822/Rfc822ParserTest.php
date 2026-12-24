@@ -683,6 +683,17 @@ class Rfc822ParserTest extends TestCase
         $this->assertLessThan(5, getrusage()['ru_utime.tv_sec'] - $start);
     }
 
+    public function testGroupsWithCommentsPerformance(): void
+    {
+        $start = getrusage()['ru_utime.tv_sec'];
+        $list = $this->parser()->parseAddressList(
+            '"A"' . str_repeat('(B)', 80000) . ':;' . str_repeat('"A"(B):;', 40000) . 'a@example.com'
+        );
+
+        $this->assertCount(1, $list);
+        $this->assertLessThan(5, getrusage()['ru_utime.tv_sec'] - $start);
+    }
+
     public function testDisplayNameBeyondPcreLimit(): void
     {
         $name = 'ACME: ' . str_repeat('(', 1100000);
@@ -706,7 +717,20 @@ class Rfc822ParserTest extends TestCase
         return [
             ['ACME: News <a@example.com>, '],
             ['ACME: (News <a@example.com>, '],
+            ['a@example.com; '],
+            ['a@example.com '],
+            ['"Smith, J" '],
         ];
+    }
+
+    public function testNameAndGroupAfterManyQuotedStrings(): void
+    {
+        $addresses = iterator_to_array($this->parser()->parseAddressList(
+            str_repeat('"A" ', 1000) . ', "Bob" <b@example.com>, Group: c@example.com;'
+        ), false);
+
+        $this->assertSame('Bob', $addresses[1000]->personal);
+        $this->assertInstanceOf(Group::class, $addresses[1001]);
     }
 
     public function testLargeParsePerformance(): void
