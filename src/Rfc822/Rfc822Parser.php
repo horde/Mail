@@ -43,6 +43,22 @@ final class Rfc822Parser
     private AddressList $listob;
     private int $activeLimit;
 
+    /**
+     * Start of the last group member that was read. If its group fails, a group that
+     * starts before this position would normally fail at the same place.
+     */
+    private int $noGroupBefore;
+
+    /**
+     * Number of characters that may still be read twice, so that long lists don't
+     * take quadratic time. If a group turns out to be a name with a colon, the
+     * parser goes back to its start. Once nothing is left, no more groups are read.
+     */
+    private int $rereadLeft;
+
+    /** Start and end of the last search of findAngleAddr(), kept for reuse. */
+    private array $searched;
+
     private const ENCODE_FILTER = "\0\1\2\3\4\5\6\7\10\12\13\14\15\16\17\20\21\22\23\24\25\26\27\30\31\32\33\34\35\36\37\"(),:;<>@[\\]\177";
 
     public function __construct(?Rfc822ParserConfig $config = null)
@@ -71,6 +87,9 @@ final class Rfc822Parser
         $this->data = $input;
         $this->dataLen = strlen($input);
         $this->ptr = 0;
+        $this->noGroupBefore = 0;
+        $this->rereadLeft = 100000 + 10 * $this->dataLen;
+        $this->searched = ['start' => -1, 'end' => -1];
 
         $this->parseAddressListInternal($cfg);
 
@@ -186,12 +205,12 @@ final class Rfc822Parser
              * name-addr with an unencoded ':' in the display-name (e.g.
              * "ACME : The professional network <addr>"), recover by
              * rewinding and falling back to parseMailbox below. The
-             * fallback only triggers if a '<' is present in the current
-             * segment (before the next ',' or ';'). */
+             * fallback only triggers if findAngleAddr() finds a '<'. */
             if ($this->activeValidation !== ValidationMode::Lenient
-                || !$this->hasAngleAddrBeforeSeparator($start)) {
+                || $this->findAngleAddr($start) === null) {
                 throw $e;
             }
+            $this->rereadLeft -= $this->ptr - $start;
         }
         $this->ptr = $start;
         $mbox = $this->parseMailbox($cfg);
@@ -200,15 +219,63 @@ final class Rfc822Parser
         }
     }
 
-    private function hasAngleAddrBeforeSeparator(int $from): bool
+    /**
+     * Returns the position after the quoted strings that start at $from and their
+     * comments, or $from if there are none.
+     */
+    private function quotedEnd(int $from): int
     {
-        $segment = substr($this->data, $from);
-        $stop = strcspn($segment, '<,;');
-        return $stop < strlen($segment) && $segment[$stop] === '<';
+        $ptr = $this->ptr;
+        $comments = $this->activeComments;
+        $this->activeComments = [];
+        $this->ptr = $from;
+        $str = '';
+
+        while ($this->curr() === '"') {
+            $this->traitParseQuotedString($str);
+        }
+
+        $end = $this->ptr;
+        $this->ptr = $ptr;
+        $this->activeComments = $comments;
+
+        return $end;
+    }
+
+    /**
+     * Returns the position of the first '<' between $from and the next ',' or
+     * ';', or null if there is none. Skips quoted strings, and comments without
+     * '<' or other comments in them. A quoted string starts at the start of a word
+     * and ends at the end of one, so that the quote in '27" TVs' doesn't start one.
+     */
+    private function findAngleAddr(int $from): ?int
+    {
+        $from = $this->quotedEnd($from);
+
+        if ($from < $this->searched['start'] || $from > $this->searched['end']) {
+            $regex = '/\G(?:(?<![^\s:])"(?!\s)(?:[^"\\\\]++|\\\\.)*+"(?!\w)|\([^()<]*+\)|["(]|[^<,;"(]++)*+/s';
+            // PCRE fails at too many quotes or '('. The rest of the list then has no result.
+            $this->searched = [
+                'start' => $from,
+                'end' => preg_match($regex, $this->data, $match, 0, $from)
+                    ? $from + strlen($match[0])
+                    : $this->dataLen,
+            ];
+            $this->rereadLeft -= $this->searched['end'] - $from;
+        }
+
+        $end = $this->searched['end'];
+
+        return substr($this->data, $end, 1) === '<' ? $end : null;
     }
 
     private function parseGroup(Rfc822ParserConfig $cfg): bool
     {
+        if ($this->ptr < $this->noGroupBefore
+            || $this->rereadLeft < 0) {
+            return false;
+        }
+
         $groupname = '';
         $this->parsePhrase($groupname);
 
@@ -237,6 +304,7 @@ final class Rfc822Parser
                 return true;
             }
 
+            $this->noGroupBefore = $this->ptr;
             $mbox = $this->parseMailbox($cfg);
             if ($mbox !== null) {
                 $addresses->add($mbox);
@@ -295,27 +363,28 @@ final class Rfc822Parser
 
     private function parseNameAddr(Rfc822ParserConfig $cfg): ?Address
     {
+        $start = $this->ptr;
         $personal = '';
         $this->parsePhrase($personal);
 
         $ob = $this->parseAngleAddr($cfg);
 
         /* In lenient mode, tolerate disallowed characters (e.g. ':') in the
-         * display-name by consuming everything up to the next angle-addr
-         * within the current segment (before the next ',' or ';'). */
+         * display-name by consuming everything up to the next angle-addr.
+         * The phrase may already have gone past it. If it stops at a ',', it
+         * isn't a name. */
         if ($ob === null
             && $this->activeValidation === ValidationMode::Lenient
-            && $this->curr() !== false) {
-            $segment = substr($this->data, $this->ptr);
-            $stop = strcspn($segment, '<,;');
-            if ($stop < strlen($segment) && $segment[$stop] === '<') {
-                $extra = rtrim(substr($segment, 0, $stop));
-                $this->ptr += $stop;
-                $ob = $this->parseAngleAddr($cfg);
-                if ($ob !== null) {
-                    $personal = rtrim($personal . ' ' . $extra);
-                }
+            && $this->curr() !== ','
+            && ($end = $this->findAngleAddr($start)) !== null
+            && $end >= $this->ptr) {
+            // The phrase doesn't contain the whitespace after it.
+            if ($this->ptr > 0 && ctype_space($this->data[$this->ptr - 1])) {
+                $personal .= ' ';
             }
+            $personal = trim($personal . substr($this->data, $this->ptr, $end - $this->ptr));
+            $this->ptr = $end;
+            $ob = $this->parseAngleAddr($cfg);
         }
 
         if ($ob === null) {
