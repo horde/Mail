@@ -556,7 +556,9 @@ class Horde_Mail_Rfc822
 
         if (empty($this->_params['validate'])) {
             $end = $this->_phraseEnd();
-            if (substr($this->_data, $end, 1) != ':') {
+            /* The first ':' in "a@[IPv6:2001:db8::1]" belongs to the domain (RFC
+             * 5321 [4.1.3]). */
+            if (!preg_match('/\G(?<!@\[IPv6):/i', $this->_data, $match, 0, $end)) {
                 return false;
             }
         }

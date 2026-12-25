@@ -404,7 +404,9 @@ final class Rfc822Parser
 
         if ($this->activeValidation === ValidationMode::Lenient) {
             $end = $this->phraseEnd();
-            if (substr($this->data, $end, 1) !== ':') {
+            /* The first ':' in "a@[IPv6:2001:db8::1]" belongs to the domain (RFC
+             * 5321 [4.1.3]). */
+            if (!preg_match('/\G(?<!@\[IPv6):/i', $this->data, $match, 0, $end)) {
                 return false;
             }
         }

@@ -450,10 +450,15 @@ class Rfc822ParserTest extends TestCase
         $this->assertNotNull($addr->host);
     }
 
-    public function testIPv6DomainLiteralLenientSilentlyDropped(): void
+    public function testIPv6DomainLiteralLenient(): void
     {
-        $list = $this->parser()->parseAddressList('user@[IPv6:::1]');
-        $this->assertSame(0, $list->count());
+        $list = $this->parser()->parseAddressList(
+            'Bob <a@example.com>, b@[IPv6:2001:db8::1], c@[IPv6:2001:db8::1] <c@example.com>'
+        );
+        $this->assertSame(
+            ['a@example.com', 'b@IPv6:2001:db8::1', 'c@example.com'],
+            $list->bareAddresses()
+        );
     }
 
     // ── Obsolete route syntax ────────────────────────────────────────
@@ -826,6 +831,7 @@ class Rfc822ParserTest extends TestCase
             [str_repeat('A"x":<b;,', 30000)],
             [str_repeat('A"x":<\\";,', 30000)],
             [str_repeat('@', 200000)],
+            [str_repeat('@', 200000) . '[IPv6:'],
         ];
     }
 
