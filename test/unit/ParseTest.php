@@ -523,6 +523,185 @@ class ParseTest extends TestCase
         $this->assertEquals(0, count($ob));
     }
 
+    #[DataProvider('displayNameProvider')]
+    public function testParsingDisplayName($email, $expected)
+    {
+        $result = [];
+        foreach ($this->rfc822->parseAddressList($email) as $ob) {
+            $result[$ob->bare_address] = $ob->personal;
+        }
+
+        $this->assertSame($expected, $result);
+    }
+
+    public static function displayNameProvider(): array
+    {
+        return [
+            [
+                'ACME: Le réseau <a@example.com>, b@example.com',
+                ['a@example.com' => 'ACME: Le réseau', 'b@example.com' => null],
+            ],
+            [
+                'b@example.com, Re: ACME:News <a@example.com>',
+                ['b@example.com' => null, 'a@example.com' => 'Re: ACME:News'],
+            ],
+            [
+                ': ACME <a@example.com>',
+                ['a@example.com' => ': ACME'],
+            ],
+            [
+                'ACME: "Smith, J; < 2" <a@example.com>',
+                ['a@example.com' => 'ACME: "Smith, J; < 2"'],
+            ],
+            [
+                'ACME: .NET (News, Tips) <a@example.com>',
+                ['a@example.com' => 'ACME: .NET (News, Tips)'],
+            ],
+            [
+                'ACME: "Smith \"J\"; < 2" <a@example.com>',
+                ['a@example.com' => 'ACME: "Smith \"J\"; < 2"'],
+            ],
+            [
+                'ACME: "News <c@example.com>" <a@example.com>',
+                ['a@example.com' => 'ACME: "News <c@example.com>"'],
+            ],
+            [
+                'ACME: 27" TVs :( <a@example.com>, "Smith, J" :) <b@example.com>',
+                ['a@example.com' => 'ACME: 27" TVs :(', 'b@example.com' => 'Smith, J :)'],
+            ],
+            [
+                'ACME: the "big one <a@example.com>, "Bob" <b@example.com>',
+                ['a@example.com' => 'ACME: the "big one', 'b@example.com' => 'Bob'],
+            ],
+            [
+                'ACME: 27 " TVs <a@example.com>, 32 " TVs <b@example.com>',
+                ['a@example.com' => 'ACME: 27 " TVs', 'b@example.com' => '32 " TVs'],
+            ],
+            [
+                'ACME: 27"-TVs <a@example.com>, 32" TVs <b@example.com>',
+                ['a@example.com' => 'ACME: 27"-TVs', 'b@example.com' => '32" TVs'],
+            ],
+            [
+                '"田中, 太郎"様 <a@example.com>',
+                ['a@example.com' => '田中, 太郎様'],
+            ],
+            [
+                '" Smith, J" (was <c@example.com>): News <a@example.com>',
+                ['a@example.com' => 'Smith, J: News'],
+            ],
+            [
+                '"Smith, J" (Sales, EMEA (DE)) [ACME] <a@example.com>',
+                ['a@example.com' => 'Smith, J [ACME]'],
+            ],
+            [
+                'b@example.com "Smith, J" <a@example.com>',
+                ['b@example.com' => null, 'a@example.com' => 'Smith, J'],
+            ],
+            [
+                'ACME:"Smith, J" <a@example.com>',
+                ['a@example.com' => 'ACME:"Smith, J"'],
+            ],
+            [
+                '"Dr." Özil <a@example.com>',
+                ['a@example.com' => 'Dr. Özil'],
+            ],
+            [
+                'ACME: News <a@example.com>, "Foo; Bar" <b@example.com>',
+                ['a@example.com' => 'ACME: News', 'b@example.com' => 'Foo; Bar'],
+            ],
+            [
+                'b@example.com,"Smith, J": News <a@example.com>',
+                ['b@example.com' => null, 'a@example.com' => 'Smith, J: News'],
+            ],
+            // Groups without a semicolon at the end.
+            ['undisclosed-recipients:', []],
+            ['Group: a@example.com, b@example.com', []],
+        ];
+    }
+
+    #[DataProvider('colonInDisplayNameAfterGroupProvider')]
+    public function testParsingColonInDisplayNameAfterGroup($email): void
+    {
+        $this->assertEquals(
+            'Group: A <a@example.com>, b@example.com;, "ACME: News" <c@example.com>',
+            strval($this->rfc822->parseAddressList($email))
+        );
+    }
+
+    public static function colonInDisplayNameAfterGroupProvider(): array
+    {
+        return [
+            ['Group: A <a@example.com>, b@example.com;, ACME: News <c@example.com>'],
+            ['Group: A <a@example.com>, b@example.com; ACME: News <c@example.com>'],
+        ];
+    }
+
+    public function testParsingAddressInQuotedPartOfDisplayName(): void
+    {
+        $addresses = $this->rfc822->parseAddressList(
+            '"News <c@example.com>"ACME: Tips <a@example.com>'
+        )->bare_addresses;
+
+        $this->assertContains('a@example.com', $addresses);
+        $this->assertNotContains('c@example.com', $addresses);
+    }
+
+    public function testParsingGroupInNextListAfterColonInDisplayName(): void
+    {
+        $this->rfc822->parseAddressList('ACME: News <a@example.com>');
+
+        $this->assertEquals(
+            'Group: b@example.com;',
+            strval($this->rfc822->parseAddressList('Group: b@example.com;'))
+        );
+    }
+
+    /** The time must not grow with the square of the length of the list. */
+    #[DataProvider('longListProvider')]
+    public function testParsingLongListPerformance($address)
+    {
+        $start = getrusage()['ru_utime.tv_sec'];
+        $list = $this->rfc822->parseAddressList(str_repeat($address, 10000));
+
+        $this->assertCount(10000, $list);
+        $this->assertLessThan(5, getrusage()['ru_utime.tv_sec'] - $start);
+    }
+
+    public static function longListProvider()
+    {
+        return [
+            ['ACME: News <a@example.com>, '],
+            ['ACME: (News <a@example.com>, ']
+        ];
+    }
+
+    public function testParsingBrokenGroupsPerformance()
+    {
+        $start = getrusage()['ru_utime.tv_sec'];
+        $list = $this->rfc822->parseAddressList('a@example.com, ' . str_repeat('<; ":"', 60000));
+
+        $this->assertEquals('a@example.com', strval($list[0]));
+        $this->assertLessThan(5, getrusage()['ru_utime.tv_sec'] - $start);
+    }
+
+    public function testParsingDisplayNameBeyondPcreLimit()
+    {
+        $name = 'ACME: ' . str_repeat('(', 1100000);
+
+        $this->assertCount(0, $this->rfc822->parseAddressList($name . ' <a@example.com>'));
+    }
+
+    public function testParsingGroupAfterUnclosedCommentsInDisplayNames()
+    {
+        $list = str_repeat('ACME: (News <a@example.com>, ', 5);
+        $group = 'Group: b@example.com;';
+
+        $this->assertEquals(
+            $group,
+            strval($this->rfc822->parseAddressList($list . $group)[5])
+        );
+    }
+
     public function testParsingSimpleString()
     {
         $email = 'Test';
