@@ -46,6 +46,13 @@ class IdentificationTest extends TestCase
         );
     }
 
+    public function testIdWithoutBracketsKeepsFirstCharacter()
+    {
+        $ob = new Horde_Mail_Rfc822_Identification('foo@example.com, <foo2@example.com>');
+
+        $this->assertSame(['foo@example.com', '<foo2@example.com>'], $ob->ids);
+    }
+
     public static function provider()
     {
         return [
