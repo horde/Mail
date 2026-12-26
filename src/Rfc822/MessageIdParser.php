@@ -62,8 +62,8 @@ final class MessageIdParser
 
     private function parseMessageId(): string
     {
-        $bracket = ($this->curr(true) === '<');
-        $str = '<';
+        $bracket = ($this->curr() === '<');
+        $str = $bracket ? $this->curr(true) : '';
 
         while (($chr = $this->curr(true)) !== false) {
             if ($bracket) {

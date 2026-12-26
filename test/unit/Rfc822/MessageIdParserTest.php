@@ -59,7 +59,7 @@ class MessageIdParserTest extends TestCase
     public function testUnbracketedId(): void
     {
         $ids = $this->parser()->parse('<msg@example.com> unbracketedid');
-        $this->assertCount(2, $ids);
+        $this->assertSame(['<msg@example.com>', 'unbracketedid'], $ids);
     }
 
     public function testWhitespaceHandling(): void
