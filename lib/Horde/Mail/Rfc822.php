@@ -97,6 +97,54 @@ class Horde_Mail_Rfc822
     protected $_comments = [];
 
     /**
+     * Start of the last group member that was read. If its group fails, a group that
+     * starts before this position would normally fail at the same place.
+     *
+     * @var integer
+     */
+    protected $_noGroupBefore;
+
+    /**
+     * Number of characters that may still be read twice, so that long lists don't
+     * take quadratic time. If a group turns out to be a name with a colon, the
+     * parser goes back to its start. _quotedEnd() reads quoted strings and their
+     * comments in advance. Once nothing is left, no more groups are read.
+     *
+     * @var integer
+     */
+    protected $_rereadLeft;
+
+    /**
+     * Start and end of the last search of _findAngleAddr(), kept for reuse.
+     *
+     * @var array
+     */
+    protected $_searched;
+
+    /**
+     * Start of each quoted string that _quotedEnd() has read last => position after
+     * all of them and their comments. Kept for reuse.
+     *
+     * @var array
+     */
+    protected $_quotedEnds;
+
+    /**
+     * Start and end of the last atom that _phraseEnd() has found, kept for reuse.
+     *
+     * @var array
+     */
+    protected $_atom;
+
+    /**
+     * Number of characters that _readEntry() may still read, so that long names
+     * don't take quadratic time. Below 0, it reads nothing anymore.
+     *
+     * @var integer
+     */
+    protected $_entryLeft;
+
+    /**
      * List object to return in parseAddressList().
      *
      * @var Horde_Mail_Rfc822_List
@@ -185,6 +233,12 @@ class Horde_Mail_Rfc822
             $this->_data = implode(',', $tmp);
             $this->_datalen = strlen($this->_data);
             $this->_ptr = 0;
+            $this->_noGroupBefore = 0;
+            $this->_rereadLeft = 100000 + 10 * $this->_datalen;
+            $this->_searched = ['start' => -1, 'end' => -1];
+            $this->_quotedEnds = [];
+            $this->_atom = ['start' => -1, 'end' => -1];
+            $this->_entryLeft = $this->_rereadLeft;
 
             $this->_parseAddressList();
         }
@@ -307,12 +361,12 @@ class Horde_Mail_Rfc822
              * name-addr with an unencoded ':' in the display-name (e.g.
              * "ACME : The professional network <addr>"), recover by
              * rewinding and falling back to _parseMailbox below. The
-             * fallback only triggers if a '<' is present in the current
-             * segment (before the next ',' or ';'). */
+             * fallback only triggers if _findAngleAddr() finds a '<'. */
             if (!empty($this->_params['validate'])
-                || !$this->_hasAngleAddrBeforeSeparator($start)) {
+                || ($this->_findAngleAddr($start) === false)) {
                 throw $e;
             }
+            $this->_rereadLeft -= $this->_ptr - $start;
         }
         $this->_ptr = $start;
         if ($mbox = $this->_parseMailbox()) {
@@ -321,13 +375,166 @@ class Horde_Mail_Rfc822
     }
 
     /**
-     * Returns true if a '<' is present between $from and the next ',' or ';'.
+     * Returns the position where a phrase ends in non-strict mode, without moving
+     * there: at the end that _readEntry() finds, or else where _rfc822ParsePhrase()
+     * would stop, after the quoted strings and the atom that follows them. The atom
+     * goes up to the next ',', '<' or ':'.
+     *
+     * @return integer  The position.
+     *
+     * @throws Horde_Mail_Exception
      */
-    protected function _hasAngleAddrBeforeSeparator($from)
+    protected function _phraseEnd()
     {
-        $segment = substr($this->_data, $from);
-        $stop = strcspn($segment, '<,;');
-        return $stop < strlen($segment) && $segment[$stop] === '<';
+        if ($this->_curr() == '.') {
+            throw new Horde_Mail_Exception('Error when parsing a phrase.');
+        }
+
+        $end = $this->_quotedEnd($this->_ptr);
+        if ($entry = $this->_readEntry($end)) {
+            return $entry['name_end'];
+        }
+
+        if (($end > $this->_ptr)
+            && !$this->_rfc822IsAtext(substr($this->_data, $end, 1))) {
+            return $end;
+        }
+
+        if (($end < $this->_atom['start']) || ($end > $this->_atom['end'])) {
+            $this->_atom = [
+                'start' => $end,
+                'end' => $end + strcspn($this->_data, ',<:', $end)
+            ];
+        }
+
+        return $this->_atom['end'];
+    }
+
+    /**
+     * Reads a group or mailbox in advance, with quotes and comments that count
+     * everywhere in it.
+     *
+     * @param integer $from  Start of the group or mailbox, or the position after the
+     *                       quoted strings at its start.
+     *
+     * @return mixed  False if there are no quotes and comments, or if the group or
+     *                mailbox isn't complete then, e.g. because a quote has no
+     *                counterpart. Otherwise an array with the positions:
+     *   - angle: (integer) The '<', or null if there is none.
+     *   - name_end: (integer) The first ':' or '<', or the end of the address if it
+     *               has no name.
+     */
+    protected function _readEntry($from)
+    {
+        if ($this->_entryLeft < 0) {
+            return false;
+        }
+
+        $read = strcspn($this->_data, '"(,;<', $from);
+        if (strspn($this->_data, '"(', $from + $read, 1)) {
+            $regex = '/\G(?|
+                      # Mailbox with a name, which can contain ":"
+                      ((?&text)*+) ((?:(?&text)|:)*+) <(?:(?&text)|[,:@])*+>
+                      # Group
+                    | ((?&text)*+) : (?:(?&text)|[,<>@])*+ ;
+                      # Address without a name
+                    | ((?&word)(?:\.(?&word)|[^"(,.:;<>@\\\\]++|\\\\.|(?&comment))*+ @ (?&text)*+)
+                ) (?&space) (?=[,;]|\z)
+                (?(DEFINE)
+                    (?<text>[^"(,:;<>@\\\\]++|\\\\.|(?&quoted)|(?&comment))
+                    (?<quoted>"(?:[^"\\\\]++|\\\\.)*+")
+                    (?<comment>\((?:[^()\\\\]++|\\\\.|(?&comment))*+\))
+                    (?<space>(?:\s++|(?&comment))*+)
+                    (?<word>(?&space)(?&quoted)?+)
+                )/sx';
+            if (!preg_match($regex, $this->_data, $match, 0, $from)) {
+                // Where this entry ends is unclear, and so is which quotes behind it
+                // start a string.
+                $this->_entryLeft = -1;
+                return false;
+            }
+            // The match shows how far it read: the group, which can read further, is tried
+            // after the mailbox.
+            $read = strlen($match[0]);
+        }
+        $this->_entryLeft -= $read;
+
+        if (empty($match)) {
+            return false;
+        }
+
+        $name_end = $from + strlen($match[1]);
+
+        return [
+            'angle' => isset($match[2]) ? $name_end + strlen($match[2]) : null,
+            'name_end' => $name_end,
+        ];
+    }
+
+    /**
+     * Returns the position after the quoted strings that start at $from and their
+     * comments, or $from if there are none.
+     */
+    protected function _quotedEnd($from)
+    {
+        if (substr($this->_data, $from, 1) != '"') {
+            return $from;
+        }
+
+        if (!isset($this->_quotedEnds[$from])) {
+            $ptr = $this->_ptr;
+            $comments = $this->_comments;
+            $this->_comments = [];
+            $this->_ptr = $from;
+            $starts = [];
+            $str = '';
+
+            do {
+                $starts[] = $this->_ptr;
+                $this->_rfc822ParseQuotedString($str);
+            } while ($this->_curr() == '"');
+
+            $this->_quotedEnds = array_fill_keys($starts, $this->_ptr);
+            $this->_rereadLeft -= $this->_ptr - $from;
+            $this->_ptr = $ptr;
+            $this->_comments = $comments;
+        }
+
+        return $this->_quotedEnds[$from];
+    }
+
+    /**
+     * Returns the position of the first '<' between $from and the next ',' or
+     * ';', or false if there is none. If _readEntry() finds nothing, it skips quoted
+     * strings, and comments without '<' or other comments in them. A quoted string
+     * then starts at the start of a word and ends at the end of one, so that the quote
+     * in '27" TVs' doesn't start one.
+     */
+    protected function _findAngleAddr($from)
+    {
+        $from = $this->_quotedEnd($from);
+        $entry = $this->_readEntry($from);
+        if (isset($entry['angle'])) {
+            return $entry['angle'];
+        }
+
+        if (($from < $this->_searched['start']) || ($from > $this->_searched['end'])) {
+            $regex = '/\G(?:(?<![^\s:])"(?!\s)(?:[^"\\\\]++|\\\\.)*+"(?!\w)|\([^()<]*+\)|["(]|[^<,;"(]++)*+/s';
+            // PCRE fails at too many quotes or '('. The rest of the list then has no result.
+            $this->_searched = [
+                'start' => $from,
+                'end' => preg_match($regex, $this->_data, $match, 0, $from)
+                    ? $from + strlen($match[0])
+                    : $this->_datalen
+            ];
+            $this->_rereadLeft -= $this->_searched['end'] - $from;
+        }
+
+        $end = $this->_searched['end'];
+
+        return (substr($this->_data, $end, 1) == '<')
+            ? $end
+            : false;
     }
 
     /**
@@ -340,7 +547,23 @@ class Horde_Mail_Rfc822
      */
     protected function _parseGroup()
     {
-        $this->_rfc822ParsePhrase($groupname);
+        if (($this->_ptr < $this->_noGroupBefore)
+            || ($this->_rereadLeft < 0)) {
+            return false;
+        }
+
+        $end = 0;
+
+        if (empty($this->_params['validate'])) {
+            $end = $this->_phraseEnd();
+            /* The first ':' in "a@[IPv6:2001:db8::1]" belongs to the domain (RFC
+             * 5321 [4.1.3]). */
+            if (!preg_match('/\G(?<!@\[IPv6):/i', $this->_data, $match, 0, $end)) {
+                return false;
+            }
+        }
+
+        $groupname = $this->_parseDisplayName($end);
 
         if ($this->_curr(true) != ':') {
             return false;
@@ -362,6 +585,7 @@ class Horde_Mail_Rfc822
             }
 
             /* mailbox-list = (mailbox *("," mailbox)) / obs-mbox-list */
+            $this->_noGroupBefore = $this->_ptr;
             $addresses->add($this->_parseMailbox());
 
             switch ($this->_curr()) {
@@ -394,6 +618,11 @@ class Horde_Mail_Rfc822
         if (!($ob = $this->_parseNameAddr())) {
             $this->_comments = [];
             $this->_ptr = $start;
+            if (empty($this->_params['validate'])
+                && ($entry = $this->_readEntry($start))
+                && !isset($entry['angle'])) {
+                $this->_rfc822SkipLwsp();
+            }
             $ob = $this->_parseAddrSpec();
         }
 
@@ -412,30 +641,61 @@ class Horde_Mail_Rfc822
      */
     protected function _parseNameAddr()
     {
-        $this->_rfc822ParsePhrase($personal);
+        $end = 0;
+
+        if (empty($this->_params['validate'])) {
+            $phrase_end = $this->_phraseEnd();
+            $chr = substr($this->_data, $phrase_end, 1);
+            // A ',' ends the address, even in quotes if _readEntry() finds nothing.
+            if ($chr == ',') {
+                return false;
+            }
+
+            /* In non-strict mode, tolerate disallowed characters (e.g. ':') in
+             * the display-name: it goes up to the next angle-addr. */
+            $end = ($chr == '<')
+                ? $phrase_end
+                : $this->_findAngleAddr($this->_ptr);
+            // A '<' before the end of the phrase is in a comment.
+            if (($end === false) || ($end < $phrase_end)) {
+                return false;
+            }
+        }
+
+        $personal = $this->_parseDisplayName($end);
 
         if ($ob = $this->_parseAngleAddr()) {
             $ob->personal = $personal;
             return $ob;
         }
 
-        /* In non-strict mode, tolerate disallowed characters (e.g. ':') in
-         * the display-name by consuming everything up to the next angle-addr
-         * within the current segment (before the next ',' or ';'). */
-        if (empty($this->_params['validate']) && ($this->_curr() !== false)) {
-            $segment = substr($this->_data, $this->_ptr);
-            $stop = strcspn($segment, '<,;');
-            if ($stop < strlen($segment) && $segment[$stop] === '<') {
-                $extra = rtrim(substr($segment, 0, $stop));
-                $this->_ptr += $stop;
-                if ($ob = $this->_parseAngleAddr()) {
-                    $ob->personal = rtrim($personal . ' ' . $extra);
-                    return $ob;
-                }
+        return false;
+    }
+
+    /**
+     * display-name = phrase
+     *
+     * @param integer $end  If the phrase ends before this position, e.g. at a ',' in
+     *                      quotes, the text up to it is added as it is.
+     *
+     * @return string  The name.
+     *
+     * @throws Horde_Mail_Exception
+     */
+    protected function _parseDisplayName($end)
+    {
+        $this->_rfc822ParsePhrase($name);
+
+        if ($this->_ptr < $end) {
+            // The phrase doesn't contain the whitespace after it.
+            if ($this->_ptr && ctype_space($this->_data[$this->_ptr - 1])) {
+                $name .= ' ';
             }
+            $name = trim($name . substr($this->_data, $this->_ptr, $end - $this->_ptr));
+            $this->_ptr = $end;
         }
 
-        return false;
+        return $name;
     }
 
     /**
