@@ -450,10 +450,111 @@ class Rfc822ParserTest extends TestCase
         $this->assertNotNull($addr->host);
     }
 
-    public function testIPv6DomainLiteralLenientSilentlyDropped(): void
+    public function testIPv6DomainLiteralLenient(): void
     {
-        $list = $this->parser()->parseAddressList('user@[IPv6:::1]');
-        $this->assertSame(0, $list->count());
+        $list = $this->parser()->parseAddressList(
+            'Bob <a@example.com>, b@[IPv6:2001:db8::1] (was <c@example.com>), c@[::1] <c@example.com>, d@[::1]'
+        );
+        $this->assertSame(
+            ['a@example.com', 'b@IPv6:2001:db8::1', 'c@example.com', 'd@::1'],
+            $list->bareAddresses()
+        );
+    }
+
+    // ── Grammar of RFC 5322 ──────────────────────────────────────────
+
+    #[DataProvider('validListProvider')]
+    public function testValidList(string $input, array $expected): void
+    {
+        foreach ([$this->parser(), $this->strictParser()] as $parser) {
+            $result = [];
+            foreach ($parser->parseAddressList($input)->addresses() as $address) {
+                $result[$address->bareAddress()] = $address->personal;
+            }
+
+            $this->assertSame($expected, $result);
+        }
+    }
+
+    public static function validListProvider(): array
+    {
+        return [
+            ["a . b (x) @ (y) example\r\n . com", ['a.b@example.com' => null]],
+            ["a@example.com,\n\tb@example.com", ['a@example.com' => null, 'b@example.com' => null]],
+            ['"a b".x."y"@example.com', ['a b.x.y@example.com' => null]],
+            [
+                'a@example.com(Smith, J), Bob <(x)b@example.com(y, z)>',
+                ['a@example.com' => null, 'b@example.com' => 'Bob'],
+            ],
+            [
+                'Bob <@x.example, , @y.example : a@example.com>, < ,@x.example,:b@example.com>',
+                ['a@example.com' => 'Bob', 'b@example.com' => null],
+            ],
+            [
+                "Bob  (x)\r\n \"von, zu\"  J. Smith <a@example.com>",
+                ['a@example.com' => 'Bob von, zu J. Smith'],
+            ],
+            [
+                '(x) Bob (x, (y, (z, <c@example.com>))) <a@example.com>, b@example.com',
+                ['a@example.com' => 'Bob', 'b@example.com' => null],
+            ],
+            [', a@example.com,, (x), b@example.com', ['a@example.com' => null, 'b@example.com' => null]],
+            [
+                'Team (x) : (y) , a@example.com,, Bob <b@example.com> , ; (z), c@example.com',
+                ['a@example.com' => null, 'b@example.com' => 'Bob', 'c@example.com' => null],
+            ],
+        ];
+    }
+
+    #[DataProvider('invalidListProvider')]
+    public function testInvalidListStrict(string $input): void
+    {
+        $this->expectException(ParseException::class);
+        $this->strictParser()->parseAddressList($input);
+    }
+
+    public static function invalidListProvider(): array
+    {
+        return [
+            ['a..b@example.com'],
+            ['.a@example.com'],
+            ['a.@example.com'],
+            ['a@example..com'],
+            ['a@example.com.'],
+            ['a@example.com 0@example.com'],
+            ["a@example.com,\nb@example.com"],
+            ["\"a\r\nb\" <a@example.com>"],
+            ["Bob\r <a@example.com>"],
+            ['; a@example.com'],
+            ['Team: a@example.com>;'],
+            [': a@example.com;'],
+            ['Team: a@example.com b@example.com;'],
+            ['.Bob <a@example.com>'],
+            ['a@"example.com"'],
+            ['<,:bob@example.com>'],
+            ['<,bob@example.com>'],
+            ['<@x.example bob@example.com>'],
+        ];
+    }
+
+    public function testComments(): void
+    {
+        foreach ([$this->parser(), $this->strictParser()] as $parser) {
+            $list = $parser->parseAddressList('(Bob) a@example.com, (x), b (Sales (DE)) @example.com, c@example.com');
+
+            $this->assertSame(
+                [['Bob'], ['Sales (DE)'], []],
+                array_map(fn(Address $address) => $address->comments, $list->addresses())
+            );
+        }
+    }
+
+    public function testCommentAfterInvalidLocalPart(): void
+    {
+        $addresses = $this->parser()->parseAddressList('"Bob" (x) a@example.com')->addresses();
+
+        $this->assertSame(['x'], $addresses[0]->comments);
+        $this->assertSame([], $addresses[1]->comments);
     }
 
     // ── Obsolete route syntax ────────────────────────────────────────
@@ -466,10 +567,10 @@ class Rfc822ParserTest extends TestCase
         $this->assertSame('example.com', $addr->host);
     }
 
-    public function testObsoleteRouteLenientSilentlyDropped(): void
+    public function testObsoleteRouteLenient(): void
     {
         $list = $this->parser()->parseAddressList('<@route1:user@example.com>');
-        $this->assertSame(0, $list->count());
+        $this->assertSame(['user@example.com'], $list->bareAddresses());
     }
 
     // ── Simple string (bare mailbox) ─────────────────────────────────
@@ -539,6 +640,306 @@ class Rfc822ParserTest extends TestCase
         $this->assertCount(0, $list);
     }
 
+    #[DataProvider('displayNameProvider')]
+    public function testDisplayName(string $input, array $expected): void
+    {
+        $result = [];
+        foreach ($this->parser()->parseAddressList($input) as $address) {
+            $result[$address->bareAddress()] = $address->personal;
+        }
+
+        $this->assertSame($expected, $result);
+    }
+
+    public static function displayNameProvider(): array
+    {
+        return [
+            [
+                'ACME: Le réseau <a@example.com>, b@example.com',
+                ['a@example.com' => 'ACME: Le réseau', 'b@example.com' => null],
+            ],
+            [
+                'b@example.com, Re: ACME:News <a@example.com>',
+                ['b@example.com' => null, 'a@example.com' => 'Re: ACME:News'],
+            ],
+            [
+                ': ACME <a@example.com>',
+                ['a@example.com' => ': ACME'],
+            ],
+            [
+                'ACME: .NET (News, Tips) <a@example.com>',
+                ['a@example.com' => 'ACME: .NET (News, Tips)'],
+            ],
+            [
+                'ACME:"Smith \"J; < 2" <a@example.com>',
+                ['a@example.com' => 'ACME:"Smith \"J; < 2"'],
+            ],
+            [
+                'b@example.com,"Smith, J": News <a@example.com>',
+                ['b@example.com' => null, 'a@example.com' => 'Smith, J: News'],
+            ],
+            [
+                '"Bob <c@example.com>, Sales" "x: y"様 <a@example.com>',
+                ['a@example.com' => 'Bob <c@example.com>, Sales x: y 様'],
+            ],
+            [
+                '"Smith, J" (Sales, EMEA (DE)) [ACME] <a@example.com>',
+                ['a@example.com' => 'Smith, J [ACME]'],
+            ],
+            [
+                'News "Smith, J" <a@example.com> (Bob), b@example.com',
+                ['a@example.com' => 'News Smith, J', 'b@example.com' => null],
+            ],
+            [
+                'a@example.com (was <c@example.com>), b@example.com',
+                ['a@example.com' => null, 'b@example.com' => null],
+            ],
+            [
+                '(Bob) a@example.com, (Bob <c@example.com> )b@example.com',
+                ['a@example.com' => null, 'b@example.com' => null],
+            ],
+            [
+                'a@example.com; (x) "Smith, J" <b@example.com>;, (y) c@example.com',
+                ['a@example.com' => null, 'b@example.com' => 'Smith, J', 'c@example.com' => null],
+            ],
+            [
+                '"Smith, J" [mailto:c@example.com] <a@example.com>; b@example.com',
+                ['a@example.com' => 'Smith, J [mailto:c@example.com]', 'b@example.com' => null],
+            ],
+            [
+                'Foo; Bar: Baz <a@example.com>, b@example.com',
+                ['a@example.com' => 'Foo; Bar: Baz', 'b@example.com' => null],
+            ],
+            [
+                '[Sales > EMEA, DE] <a@example.com>, b@example.com',
+                ['a@example.com' => '[Sales > EMEA, DE]', 'b@example.com' => null],
+            ],
+            [
+                'ACME:"Smith, J" (DE)"Doe, B""Roe, C" News <a@example.com>',
+                ['a@example.com' => 'ACME:"Smith, J" (DE)"Doe, B""Roe, C" News'],
+            ],
+            [
+                'News [DE], b@example.com, Tips] <a@example.com>',
+                ['News [DE]' => null, 'b@example.com' => null, 'a@example.com' => 'Tips]'],
+            ],
+            [
+                '[Sales <a@example.com>, EMEA] <b@example.com>',
+                ['a@example.com' => '[Sales', 'b@example.com' => 'EMEA]'],
+            ],
+            [
+                '"Bob" "A >, B" <a@example.com>, b@example.com',
+                ['a@example.com' => 'Bob A >, B', 'b@example.com' => null],
+            ],
+            [
+                '"Smith, J" (<c@example.com>, B (DE; (EU, "))) <a@example.com>',
+                ['a@example.com' => 'Smith, J'],
+            ],
+            // Encoded words with special characters. The last two contain an address.
+            [
+                '=?UTF-8?Q?TV_27"?= <a@example.com>, =?UTF-8?Q?Smith,_J_(EMEA)?= <b@example.com>',
+                ['a@example.com' => 'TV 27"', 'b@example.com' => 'Smith, J (EMEA)'],
+            ],
+            ['=?UTF-8?Q?a;b?=, c@example.com', ['=?UTF-8?Q?a;b?=' => null, 'c@example.com' => null]],
+            [
+                '=?bob@example.com,?Q??= <a@example.com>',
+                ['=?bob@example.com' => null, 'a@example.com' => '?Q??='],
+            ],
+            [
+                '=?UTF-8?Q?bob@example.com,?= <a@example.com>',
+                ['=?UTF-8?Q?bob@example.com' => null, 'a@example.com' => '?='],
+            ],
+            // Quotes and parentheses that aren't closed.
+            [
+                '27" TVs <a@example.com>, b@example.com',
+                ['a@example.com' => '27" TVs', 'b@example.com' => null],
+            ],
+            [
+                '"Bob <a@example.com>, b@example.com (Sales, c@example.com',
+                ['a@example.com' => '"Bob', 'b@example.com' => null, '(Sales' => null, 'c@example.com' => null],
+            ],
+            [
+                'a@example.com, (Bob b@example.com',
+                ['a@example.com' => null, '(Bob b@example.com' => null],
+            ],
+            [
+                'ACME: News :( (DE) <a@example.com>, b@example.com',
+                ['a@example.com' => 'ACME: News :( (DE)', 'b@example.com' => null],
+            ],
+            // Quotes and parentheses that don't belong together. They count as a pair and hide
+            // the addresses between them.
+            [
+                '27" TVs <a@example.com>, 32" TVs <b@example.com>',
+                ['b@example.com' => '27  TVs <a@example.com>, 32 TVs'],
+            ],
+            [
+                'News :( <a@example.com>, Tips :) <b@example.com>',
+                ['b@example.com' => 'News :( <a@example.com>, Tips :)'],
+            ],
+            [
+                '27" TVs <a@example.com> (Bob), "Smith, J" <b@example.com>, c@example.com',
+                ['27" TVs <a@example.com> (Bob), "Smith' => null, 'b@example.com' => 'J"', 'c@example.com' => null],
+            ],
+            // Invalid addresses.
+            ["<bob>\n\"Smith, J\" <a@example.com>", ['a@example.com' => 'Smith, J']],
+            [
+                'a..b@example.com, "Bob" c@example..com ..., d@example.com", e@example.com',
+                [
+                    'a..b@example.com' => null,
+                    'Bob' => null,
+                    'c@example..com' => null,
+                    '...' => null,
+                    'd@example.com"' => null,
+                    'e@example.com' => null,
+                ],
+            ],
+            [
+                '"a@example.com, <,b@example.com>, c@example.com. (x) d@example.com, e@[192.0.2.1, f@example.com',
+                [
+                    'a@example.com' => null,
+                    'b@example.com' => null,
+                    'c@example.com.' => null,
+                    'd@example.com' => null,
+                    'e@[192.0.2.1' => null,
+                    'f@example.com' => null,
+                ],
+            ],
+            [
+                'Bob <, a@example.com:25, b@"example.com", c@example.com(d e@example.com',
+                [
+                    'a@example.com:25' => null,
+                    'b@"example.com"' => null,
+                    'c@example.com(d' => null,
+                    'e@example.com' => null,
+                ],
+            ],
+            [
+                'Bob <a@example.com"(" c@example.com>, b@example.com',
+                ['(' => null, 'c@example.com' => null, 'b@example.com' => null],
+            ],
+            ['Bob <a@example.com (x) b@example.com', ['b@example.com' => null]],
+            ['<>a@example.com> b@example.com>, c@example.com', ['a@example.com' => null, 'b@example.com' => null, 'c@example.com' => null]],
+            ['Bob <"a@example.com">, b@example.com', ['a@example.com' => 'Bob', 'b@example.com' => null]],
+            ['<@[[(x), a@example.com', ['[[(x)' => null, 'a@example.com' => null]],
+            // Groups without a semicolon at the end. They are dropped up to the first missing or
+            // doubled comma, unless it is a name with a colon.
+            [
+                'Hi: News <a@example.com>, Team: b@example.com, c@example.com',
+                ['a@example.com' => 'Hi: News'],
+            ],
+            ['undisclosed-recipients:', []],
+            ['Friends: @, a@example.com', ['a@example.com' => null]],
+            ['undisclosed-recipients:, a@example.com,, b@example.com', ['a@example.com' => null, 'b@example.com' => null]],
+            ['Group: a@example.com, b@example.com', []],
+            [
+                'undisclosed-recipients:, Bob <a@example.com>, b@example.com',
+                ['a@example.com' => 'Bob', 'b@example.com' => null],
+            ],
+            [
+                'Group: a@example.com b@example.com, @, c@example.com',
+                ['b@example.com' => null, 'c@example.com' => null],
+            ],
+            ['Group: a@example.com,, b@example.com', ['b@example.com' => null]],
+        ];
+    }
+
+    public function testGroupAfterNameWithColon(): void
+    {
+        $list = $this->parser()->parseAddressList(
+            'Hi: News <a@example.com>, @, Team: b@example.com;, c@example.com'
+        );
+
+        $this->assertSame(['a@example.com', 'b@example.com', 'c@example.com'], $list->bareAddresses());
+    }
+
+    public function testGroupInUnclosedGroup(): void
+    {
+        foreach (['Team', '"Team"'] as $name) {
+            foreach (['ACME: News <a@example.com>', 'Friends: a@example.com, <>', 'Friends: <>, a@example.com'] as $start) {
+                $list = $this->parser()->parseAddressList("$start, $name: b@example.com;");
+
+                $this->assertCount(2, $list);
+                $this->assertSame('a@example.com', $list->first()->bareAddress());
+                $this->assertSame('Team', $list->groups()[0]->groupname);
+                $this->assertSame(['b@example.com'], $list->groups()[0]->addresses->bareAddresses());
+            }
+        }
+    }
+
+    public function testGroupBehindGroupWithoutComma(): void
+    {
+        $list = $this->parser()->parseAddressList('Team: a@example.com, root; Friends: b@example.com;');
+
+        $this->assertSame(['a@example.com', 'root', 'b@example.com'], $list->bareAddresses());
+        $this->assertSame(['Team', 'Friends'], array_map(fn(Group $group) => $group->groupname, $list->groups()));
+    }
+
+    public function testGroupWithInvalidEntries(): void
+    {
+        $list = $this->parser()->parseAddressList(
+            'Team: Bob <bob@>, Eve <>, <a@example.com>> Al <b@example.com>, root, ACME: News <c@example.com>;'
+        );
+
+        $this->assertSame(
+            [['a@example.com', null], ['b@example.com', 'Al'], ['root', null], ['c@example.com', 'ACME: News']],
+            array_map(
+                fn($address) => [$address->bareAddress(), $address->personal],
+                $list->groups()[0]->addresses->addresses()
+            )
+        );
+    }
+
+    public function testGroupWithoutComma(): void
+    {
+        $list = $this->parser()->parseAddressList('Team: a@example.com (x) b@example.com .;');
+
+        $this->assertSame(['a@example.com', 'b@example.com', '.'], $list->groups()[0]->addresses->bareAddresses());
+        $this->assertSame([], $list->addresses()[1]->comments);
+    }
+
+    public function testDefaultDomainInAngleBrackets(): void
+    {
+        foreach ([ValidationMode::Lenient, ValidationMode::Strict] as $validation) {
+            $config = new Rfc822ParserConfig(defaultDomain: 'example.com', validation: $validation);
+
+            $this->assertSame(
+                ['a.b@example.com', 'c@example.com'],
+                $this->parser($config)->parseAddressList('Bob <a . b>, c@example.com')->bareAddresses()
+            );
+        }
+    }
+
+    public function testParserIsReusable(): void
+    {
+        $parser = $this->parser();
+        $parser->parseAddressList('Bob <a@example.com>');
+
+        $this->assertSame(['al@example.com'], $parser->parseAddressList('Al <al@example.com>')->bareAddresses());
+    }
+
+    public function testLimitWithSemicolon(): void
+    {
+        $list = $this->parser(new Rfc822ParserConfig(limit: 2))->parseAddressList('a@example.com;, b@example.com');
+
+        $this->assertSame(['a@example.com', 'b@example.com'], $list->bareAddresses());
+    }
+
+    public function testGroupNames(): void
+    {
+        $list = $this->parser()->parseAddressList(
+            'a@example.com; Team "A, B": "Smith, Bob <x@example.com>, J" (DE, EU) <b@example.com>, News "C, D" <c@example.com>;,'
+                . ' Sales; EMEA: Bob <d@example.com>;, team@example.com: e@example.com;, : f@example.com;'
+        );
+
+        $this->assertSame(
+            ['Team A, B', 'Sales; EMEA', 'team@example.com', ''],
+            array_map(fn(Group $group) => $group->groupname, $list->groups())
+        );
+        $this->assertSame(
+            ['a@example.com', 'b@example.com', 'c@example.com', 'd@example.com', 'e@example.com', 'f@example.com'],
+            $list->bareAddresses()
+        );
+    }
+
     // ── Uncommon TLD ─────────────────────────────────────────────────
 
     public function testUncommonTldAccepted(): void
@@ -557,6 +958,30 @@ class Rfc822ParserTest extends TestCase
     }
 
     // ── Large parse ──────────────────────────────────────────────────
+
+    /** The time must not grow with the square of the length of the list. */
+    #[DataProvider('longListProvider')]
+    public function testLongListPerformance(string $address, int $count): void
+    {
+        $start = getrusage()['ru_utime.tv_sec'];
+        $list = $this->parser()->parseAddressList(str_repeat($address, 40000));
+
+        $this->assertCount($count, $list);
+        $this->assertLessThan(5, getrusage()['ru_utime.tv_sec'] - $start);
+    }
+
+    public static function longListProvider(): array
+    {
+        return [
+            ['ACME: News <a@example.com>, ', 40000],
+            ['a@example.com; ', 40000],
+            ['Team: a@example.com, ', 39999],
+            ['a@example.com ', 40000],
+            [str_repeat('[a, "', 5), 200000],
+            ['". "@', 20000],
+            [':<a@example.com>', 40000],
+        ];
+    }
 
     public function testLargeParsePerformance(): void
     {

@@ -57,6 +57,30 @@ class MockTransportTest extends TestCase
         $this->assertSame('Hello World', $messages[0]->body);
     }
 
+    public function testFromWithQuotedLocalPart(): void
+    {
+        $transport = new MockTransport();
+
+        $transport->send(
+            $this->makeRecipients('test@example.com'),
+            ['From' => '"john(work),b"@example.com'],
+            'Hello World',
+        );
+
+        $this->assertSame('john(work),b@example.com', $transport->sentMessages()[0]->from);
+    }
+
+    public function testFromWithControlCharacter(): void
+    {
+        $this->expectException(TransportException::class);
+
+        (new MockTransport())->send(
+            $this->makeRecipients('test@example.com'),
+            ['From' => "\"a:\\\n\tb\"@example.com"],
+            'Hello World',
+        );
+    }
+
     public function testMultipleSends(): void
     {
         $transport = new MockTransport();
