@@ -52,11 +52,11 @@ trait TransportHelper
                 $addresses = $parser->parseAddressList($valueStr);
                 $first = $addresses->first();
                 if ($first !== null) {
-                    $from = $first->bareAddress();
+                    $from = $first->bareAddressIdn();
                 }
 
-                if ($from !== null && str_contains($from, ' ')) {
-                    throw new TransportException('From address contains spaces.');
+                if ($from !== null && preg_match('/[\x00-\x20\x7F]/', $from)) {
+                    throw new TransportException('From address contains spaces or control characters.');
                 }
 
                 $lines[] = $key . ': ' . $this->normalizeEol($valueStr);
@@ -128,9 +128,12 @@ trait TransportHelper
     {
         foreach (array_keys($headers) as $hdr) {
             if (strcasecmp($hdr, 'Return-Path') === 0) {
-                $fromPrepared = is_array($headers[$hdr])
+                $returnPath = is_array($headers[$hdr])
                     ? implode(', ', $headers[$hdr])
                     : $headers[$hdr];
+                $parser = new Rfc822Parser();
+                $list = $parser->parseAddressList(Rfc822Parser::trimAddress($returnPath));
+                $fromPrepared = $list->first()?->bareAddressIdn();
                 break;
             }
         }
@@ -139,14 +142,7 @@ trait TransportHelper
             throw new TransportException('No from address provided.');
         }
 
-        $parser = new Rfc822Parser();
-        $list = $parser->parseAddressList(Rfc822Parser::trimAddress($fromPrepared));
-        $first = $list->first();
-        if ($first === null) {
-            throw new TransportException('No from address provided.');
-        }
-
-        return $first->bareAddressIdn();
+        return $fromPrepared;
     }
 
     private function bodyToString(string|StreamInterface $body): string
