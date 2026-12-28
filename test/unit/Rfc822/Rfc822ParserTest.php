@@ -439,7 +439,8 @@ class Rfc822ParserTest extends TestCase
         $list = $this->parser()->parseAddressList('user@[192.168.1.1]');
         $addr = $list->first();
         $this->assertSame('user', $addr->mailbox);
-        $this->assertSame('192.168.1.1', $addr->host);
+        $this->assertSame('[192.168.1.1]', $addr->host);
+        $this->assertSame('user@[192.168.1.1]', $addr->writeAddress());
     }
 
     public function testIPv6DomainLiteral(): void
@@ -456,7 +457,7 @@ class Rfc822ParserTest extends TestCase
             'Bob <a@example.com>, b@[IPv6:2001:db8::1] (was <c@example.com>), c@[::1] <c@example.com>, d@[::1]'
         );
         $this->assertSame(
-            ['a@example.com', 'b@IPv6:2001:db8::1', 'c@example.com', 'd@::1'],
+            ['a@example.com', 'b@[IPv6:2001:db8::1]', 'c@example.com', 'd@[::1]'],
             $list->bareAddresses()
         );
     }
@@ -498,6 +499,14 @@ class Rfc822ParserTest extends TestCase
                 '(x) Bob (x, (y, (z, <c@example.com>))) <a@example.com>, b@example.com',
                 ['a@example.com' => 'Bob', 'b@example.com' => null],
             ],
+            [
+                "a@[ 192.0.2.1 ], b@[\r\n IPv6:2001:db8::1]",
+                ['a@[192.0.2.1]' => null, 'b@[IPv6:2001:db8::1]' => null],
+            ],
+            [
+                'a@[x"y,z\]], "Smith, J" <b@example.com>',
+                ['a@[x"y,z\]]' => null, 'b@example.com' => 'Smith, J'],
+            ],
             [', a@example.com,, (x), b@example.com', ['a@example.com' => null, 'b@example.com' => null]],
             [
                 'Team (x) : (y) , a@example.com,, Bob <b@example.com> , ; (z), c@example.com',
@@ -527,6 +536,7 @@ class Rfc822ParserTest extends TestCase
             ["Bob\r <a@example.com>"],
             ['; a@example.com'],
             ['Team: a@example.com>;'],
+            ['a@[[192.0.2.1]'],
             [': a@example.com;'],
             ['Team: a@example.com b@example.com;'],
             ['.Bob <a@example.com>'],
