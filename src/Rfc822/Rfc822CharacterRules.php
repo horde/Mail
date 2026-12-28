@@ -219,15 +219,28 @@ trait Rfc822CharacterRules
         }
         ++$this->ptr;
 
+        $str .= '[';
+
         while (($chr = $this->curr(true)) !== false) {
             switch ($chr) {
+                case ' ':
+                case "\n":
+                case "\r":
+                case "\t":
+                    continue 2;
+
+                case '[':
+                    break 2;
+
                 case '\\':
+                    $str .= $chr;
                     if (($chr = $this->curr(true)) === false) {
                         break 2;
                     }
                     break;
 
                 case ']':
+                    $str .= $chr;
                     $this->skipLwsp();
                     return;
             }
