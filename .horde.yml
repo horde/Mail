@@ -25,7 +25,7 @@ license:
   uri: http://www.horde.org/licenses/bsd
 dependencies:
   required:
-    php: ^7.4 || ^8
+    php: ^8.2
     composer:
       horde/eventdispatcher: ^1
       horde/exception: ^3

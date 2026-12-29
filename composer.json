@@ -17,7 +17,7 @@
     "time": "2026-12-19",
     "repositories": [],
     "require": {
-        "php": "^7.4 || ^8",
+        "php": "^8.2",
         "horde/eventdispatcher": "^1",
         "horde/exception": "^3",
         "horde/idna": "^2",
