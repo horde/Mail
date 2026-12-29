@@ -17,12 +17,12 @@ namespace Horde\Mail\Rfc822;
 
 use Psr\EventDispatcher\EventDispatcherInterface;
 
-final readonly class Rfc822ParserConfig
+final class Rfc822ParserConfig
 {
     public function __construct(
-        public ?string $defaultDomain = null,
-        public ValidationMode $validation = ValidationMode::Lenient,
-        public int $limit = 0,
-        public ?EventDispatcherInterface $eventDispatcher = null,
+        public readonly ?string $defaultDomain = null,
+        public readonly ValidationMode $validation = ValidationMode::Lenient,
+        public readonly int $limit = 0,
+        public readonly ?EventDispatcherInterface $eventDispatcher = null,
     ) {}
 }
