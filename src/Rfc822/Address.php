@@ -21,13 +21,13 @@ use Horde\Util\HordeString;
 use Horde_Idna;
 use Exception;
 
-final readonly class Address
+final class Address
 {
     public function __construct(
-        public string $mailbox,
-        public ?string $host = null,
-        public ?string $personal = null,
-        public array $comments = [],
+        public readonly string $mailbox,
+        public readonly ?string $host = null,
+        public readonly ?string $personal = null,
+        public readonly array $comments = [],
     ) {}
 
     public function bareAddress(): string

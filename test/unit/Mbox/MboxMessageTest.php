@@ -37,6 +37,8 @@ class MboxMessageTest extends TestCase
     public function testReadonly(): void
     {
         $reflection = new ReflectionClass(MboxMessage::class);
-        $this->assertTrue($reflection->isReadOnly());
+        foreach (['data', 'date', 'size'] as $property) {
+            $this->assertTrue($reflection->getProperty($property)->isReadOnly());
+        }
     }
 }

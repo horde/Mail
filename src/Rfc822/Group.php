@@ -18,11 +18,11 @@ namespace Horde\Mail\Rfc822;
 
 use Horde\Mail\Rfc2047;
 
-final readonly class Group
+final class Group
 {
     public function __construct(
-        public string $groupname,
-        public AddressList $addresses,
+        public readonly string $groupname,
+        public readonly AddressList $addresses,
     ) {}
 
     public function groupnameEncoded(string $charset = 'UTF-8'): string

@@ -15,16 +15,16 @@ declare(strict_types=1);
 
 namespace Horde\Mail\Transport;
 
-final readonly class SentMessage
+final class SentMessage
 {
     /**
      * @param string[] $recipients Bare IDN-encoded addresses
      */
     public function __construct(
-        public string $body,
-        public string $from,
-        public array $headers,
-        public string $headerText,
-        public array $recipients,
+        public readonly string $body,
+        public readonly string $from,
+        public readonly array $headers,
+        public readonly string $headerText,
+        public readonly array $recipients,
     ) {}
 }
